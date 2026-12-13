@@ -1,6 +1,6 @@
 # opscheck
 
-[![CI](https://github.com/Sinopian/opscheck/actions/workflows/ci.yml/badge.svg)](https://github.com/Sinopian/opscheck/actions/workflows/ci.yml)
+[![CI](https://github.com/RLworkaccount/opscheck/actions/workflows/ci.yml/badge.svg)](https://github.com/RLworkaccount/opscheck/actions/workflows/ci.yml)
 
 **Read-only infrastructure health checks for AI agents, exposed as an [MCP](https://modelcontextprotocol.io) server.**
 
