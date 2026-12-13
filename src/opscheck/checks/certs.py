@@ -11,7 +11,7 @@ import smtplib
 import socket
 import ssl
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID, NameOID
@@ -53,7 +53,7 @@ def assess_expiry(
 
     Pure function so it can be unit-tested without the network.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     days = (not_after - now).days
     if not_after <= now:
         return "expired", days
@@ -110,9 +110,11 @@ def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[byt
             der = smtp.sock.getpeercert(binary_form=True)
             return der, smtp.sock.version()
 
-    with socket.create_connection((host, port), timeout=timeout) as raw:
-        with ctx.wrap_socket(raw, server_hostname=host) as tls:
-            return tls.getpeercert(binary_form=True), tls.version()
+    with (
+        socket.create_connection((host, port), timeout=timeout) as raw,
+        ctx.wrap_socket(raw, server_hostname=host) as tls,
+    ):
+        return tls.getpeercert(binary_form=True), tls.version()
 
 
 def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
@@ -124,9 +126,11 @@ def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
                 smtp.ehlo()
                 smtp.starttls(context=ctx)
         else:
-            with socket.create_connection((host, port), timeout=timeout) as raw:
-                with ctx.wrap_socket(raw, server_hostname=host):
-                    pass
+            with (
+                socket.create_connection((host, port), timeout=timeout) as raw,
+                ctx.wrap_socket(raw, server_hostname=host),
+            ):
+                pass
     except ssl.SSLCertVerificationError as exc:
         return exc.verify_message or str(exc)
     except ssl.SSLError as exc:
