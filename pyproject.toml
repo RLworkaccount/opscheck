@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opscheck"
-version = "0.1.0"
-description = "Read-only infrastructure health checks (TLS certs, mail DNS) exposed as an MCP server."
+version = "0.2.0"
+description = "Read-only infrastructure health checks (TLS certs, mail DNS, SMTP) exposed as an MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
