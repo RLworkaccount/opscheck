@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "opscheck"
-version = "0.1.0"
-description = "Read-only infrastructure health checks (TLS certs, mail DNS) exposed as an MCP server."
+version = "0.2.0"
+description = "Read-only infrastructure health checks (TLS certs, mail DNS, SMTP) exposed as an MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Robbie Lyons" }]
 dependencies = [
     "mcp>=2.3,<3",
@@ -17,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.15"]
 
 [project.scripts]
 opscheck = "opscheck.server:main"
@@ -27,3 +28,11 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+# Pinned explicitly so a new ruff release doesn't change what CI enforces.
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]

@@ -8,17 +8,20 @@ handshake (or EHLO + STARTTLS for SMTP).
 from __future__ import annotations
 
 import smtplib
-import socket
 import ssl
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID, NameOID
 
+from opscheck.checks._netguard import BlockedTarget, connect_tcp, resolve_target
+from opscheck.checks._smtpio import BoundedSMTP
+
 # Ports where we expect to negotiate TLS via SMTP STARTTLS rather than
 # implicit TLS. 465 is SMTPS (implicit TLS) so it is deliberately absent.
 SMTP_STARTTLS_PORTS = {25, 587}
+
 
 
 @dataclass
@@ -53,7 +56,7 @@ def assess_expiry(
 
     Pure function so it can be unit-tested without the network.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     days = (not_after - now).days
     if not_after <= now:
         return "expired", days
@@ -90,7 +93,9 @@ def _parse_der(der: bytes) -> dict:
     }
 
 
-def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[bytes, str]:
+def _grab_der(
+    host: str, addresses: list[str], port: int, starttls: bool, timeout: float
+) -> tuple[bytes, str]:
     """Fetch the leaf certificate WITHOUT verifying it.
 
     We deliberately skip verification here so we can still report on
@@ -102,7 +107,8 @@ def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[byt
     ctx.verify_mode = ssl.CERT_NONE
 
     if starttls:
-        with smtplib.SMTP(host, port, timeout=timeout) as smtp:
+        with BoundedSMTP(host, port, addresses=addresses, timeout=timeout,
+                         deadline=3 * timeout) as smtp:
             smtp.ehlo()
             if not smtp.has_extn("starttls"):
                 raise RuntimeError("server does not advertise STARTTLS")
@@ -110,27 +116,38 @@ def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[byt
             der = smtp.sock.getpeercert(binary_form=True)
             return der, smtp.sock.version()
 
-    with socket.create_connection((host, port), timeout=timeout) as raw:
-        with ctx.wrap_socket(raw, server_hostname=host) as tls:
-            return tls.getpeercert(binary_form=True), tls.version()
+    with (
+        connect_tcp(addresses, port, timeout) as raw,
+        ctx.wrap_socket(raw, server_hostname=host) as tls,
+    ):
+        return tls.getpeercert(binary_form=True), tls.version()
 
 
-def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
+def _verify(
+    host: str, addresses: list[str], port: int, starttls: bool, timeout: float
+) -> str | None:
     """Do a fully verified handshake. Returns None if OK, else the error text."""
     ctx = ssl.create_default_context()
     try:
         if starttls:
-            with smtplib.SMTP(host, port, timeout=timeout) as smtp:
+            with BoundedSMTP(host, port, addresses=addresses, timeout=timeout,
+                             deadline=3 * timeout) as smtp:
                 smtp.ehlo()
                 smtp.starttls(context=ctx)
         else:
-            with socket.create_connection((host, port), timeout=timeout) as raw:
-                with ctx.wrap_socket(raw, server_hostname=host):
-                    pass
+            with (
+                connect_tcp(addresses, port, timeout) as raw,
+                ctx.wrap_socket(raw, server_hostname=host),
+            ):
+                pass
     except ssl.SSLCertVerificationError as exc:
         return exc.verify_message or str(exc)
     except ssl.SSLError as exc:
         return str(exc)
+    except (OSError, smtplib.SMTPException) as exc:
+        # The first connection worked but this one didn't; say so rather than
+        # letting the whole check fail.
+        return f"could not complete a verified handshake: {type(exc).__name__}: {exc}"
     return None
 
 
@@ -148,7 +165,12 @@ def check_certificate(
 
     result = CertResult(host=host, port=port, status="error", used_starttls=starttls)
     try:
-        der, tls_version = _grab_der(host, port, starttls, timeout)
+        addresses = resolve_target(host, port)
+    except BlockedTarget as exc:
+        result.error = str(exc)
+        return result
+    try:
+        der, tls_version = _grab_der(host, addresses, port, starttls, timeout)
     except (OSError, smtplib.SMTPException, RuntimeError, ssl.SSLError) as exc:
         result.error = f"{type(exc).__name__}: {exc}"
         return result
@@ -166,7 +188,7 @@ def check_certificate(
     result.sans = info["sans"]
     result.tls_version = tls_version
 
-    verr = _verify(host, port, starttls, timeout)
+    verr = _verify(host, addresses, port, starttls, timeout)
     result.chain_valid = verr is None
     result.verification_error = verr
     if verr and status == "ok":
