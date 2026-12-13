@@ -102,10 +102,14 @@ def check_cert_expiry_bulk(targets: list[str], warn_days: int = 30) -> dict:
 def check_mail_dns(domain: str, dkim_selectors: list[str] | None = None) -> dict:
     """Audit a domain's mail DNS: MX, SPF, DKIM and DMARC.
 
-    Flags common problems (multiple SPF records, +all, >10 SPF lookups,
-    DMARC p=none, missing rua, etc.) with plain-English findings.
+    Flags common problems with plain-English findings: multiple SPF records,
+    +all, more than 10 SPF lookups counted across every include and redirect,
+    SPF loops, DMARC p=none or a weak sp= for subdomains, missing rua, and
+    revoked or test-mode DKIM keys.
     dkim_selectors: optional list of selectors to check; otherwise a set of
-    common ones is tried. Read-only: only performs DNS lookups.
+    common ones is tried, and finding none gives DKIM status "unknown" (the
+    domain may use a selector we didn't guess). Status is one of ok / unknown /
+    warning / critical, or error if DNS fails. Read-only: only performs DNS lookups.
     """
     domain = _validate_host(domain)
     log.info("check_mail_dns %s", domain)
