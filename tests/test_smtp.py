@@ -191,3 +191,21 @@ def test_banner_is_sanitised(fake_smtp):
     assert "\x1b" not in r["banner"] and "\x07" not in r["banner"]
     assert len(r["banner"]) <= 200
     assert r["banner"].endswith("…")
+
+
+def test_partial_line_after_deadline_is_not_a_reply():
+    # On Linux, shutting the socket makes readline return what had arrived so
+    # far, e.g. b"222" from a server dripping digits. That must not be parsed
+    # as an SMTP reply code. This reproduces it on any OS.
+    import io
+
+    from opscheck.checks._smtpio import _BudgetedReader
+
+    class Owner:
+        timed_out = True
+        deadline = 3.0
+        bytes_read = 0
+
+    reader = _BudgetedReader(io.BytesIO(b"222"), Owner())
+    with pytest.raises(OSError, match="deadline"):
+        reader.readline()
