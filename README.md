@@ -1,5 +1,7 @@
 # opscheck
 
+[![CI](https://github.com/Sinopian/opscheck/actions/workflows/ci.yml/badge.svg)](https://github.com/Sinopian/opscheck/actions/workflows/ci.yml)
+
 **Read-only infrastructure health checks for AI agents, exposed as an [MCP](https://modelcontextprotocol.io) server.**
 
 Ask Claude (or any MCP client) things like:
@@ -31,18 +33,21 @@ and carries out any changes.
 |---|---|
 | `check_cert_expiry(host, port=443, warn_days=30)` | Expiry, days remaining, issuer, SANs, TLS version, chain verification. Ports 25/587 automatically use SMTP STARTTLS. |
 | `check_cert_expiry_bulk(targets, warn_days=30)` | Up to 25 `host[:port]` targets, sorted most-urgent first, with a status summary. |
-| `check_mail_dns(domain, dkim_selectors=None)` | MX, SPF, DKIM and DMARC audit with plain-English findings (multiple SPF records, `+all`, >10 SPF lookups, `p=none`, missing `rua`, etc.). |
+| `check_mail_dns(domain, dkim_selectors=None)` | MX, SPF, DKIM and DMARC audit with plain-English findings: multiple SPF records, `+all`, SPF lookups counted across every `include:` and `redirect=` (with loop and missing-include detection), DMARC `p=none`, weak `sp=` for subdomains, missing `rua`, revoked or test-mode DKIM keys, and more. |
 
-Statuses: `ok` · `warning` · `critical` · `expired` · `error`.
+Statuses: `ok` · `unknown` · `warning` · `critical` · `expired` · `error`.
+
+`unknown` means the check couldn't tell. For example, DKIM selectors can't be listed from DNS, so if none of the common selectors has a key, DKIM is `unknown` rather than missing. Pass `dkim_selectors` (the `s=` tag from a DKIM-Signature header) to get a definite answer.
 
 ## Quick start (Windows)
 
 ```powershell
 cd E:\Claude\opscheck
-py -3.12 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 pytest
+ruff check .
 ```
 
 Requires Python 3.11+.
@@ -69,6 +74,18 @@ Add this to `%APPDATA%\Claude\claude_desktop_config.json` (see
 }
 ```
 
+### Configuration
+
+| Environment variable | What it does |
+|---|---|
+| `OPSCHECK_NAMESERVERS` | Comma-separated DNS server IPs for the mail DNS checks, instead of the system's. Useful behind a VPN or split DNS, where some system resolvers don't answer direct queries and every check times out. |
+
+In Claude Desktop, set it with an `env` block next to `args`:
+
+```json
+"env": { "OPSCHECK_NAMESERVERS": "1.1.1.1,9.9.9.9" }
+```
+
 ## Project layout
 
 ```
@@ -89,7 +106,8 @@ tested offline.
 - [ ] `check_smtp`: banner, EHLO extensions, STARTTLS, TLS version
 - [ ] Windows checks via PowerShell: pending updates, last patch date, service status
 - [ ] Postfix queue stats from a RHEL host
-- [ ] Container image + GitHub Actions CI
+- [x] GitHub Actions CI: pytest on Python 3.11 to 3.14, ruff
+- [ ] Container image
 - [ ] Run against a self-hosted open model as part of a private AI stack
 
 ## Licence
