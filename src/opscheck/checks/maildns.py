@@ -28,6 +28,15 @@ SPF_LOOKUP_WARN = 8
 # Guard against pathological include chains. Anything this deep is already
 # well past the lookup limit.
 _SPF_MAX_DEPTH = 10
+# The records we follow are chosen by whoever runs the domain, so the walk
+# must be bounded: a hostile tree where each record includes five more would
+# otherwise mean millions of DNS queries. Receivers give up at the 11th
+# lookup, so once we're well past that there's nothing more to learn.
+_SPF_MAX_FETCHES = 30
+_SPF_STOP_AFTER = 2 * 10  # stop following once this many lookups are counted
+# Cap on findings from the tree, so a record full of bad includes can't
+# flood the output.
+_SPF_MAX_PROBLEMS = 10
 
 # Mechanisms/modifiers that count towards the lookup limit.
 _SPF_LOOKUP_TERMS = ("include:", "a:", "a/", "mx:", "mx/", "ptr:", "exists:", "redirect=")
@@ -137,14 +146,22 @@ def walk_spf(domain: str, record: str, txt_lookup: TxtLookup) -> dict:
     breakdown: list[dict] = []
     problems: list[tuple[str, str]] = []  # (status, text)
     errors: list[str] = []
+    counted = 0
+    fetches = 0
+    truncated = False
 
     def visit(name: str, rec: str, path: tuple[str, ...]) -> int:
+        nonlocal counted, fetches, truncated
         terms = _spf_terms(rec)
         own = _count_own_lookups(terms)
+        counted += own
         breakdown.append({"domain": name, "depth": len(path) - 1, "lookups": own})
         total = own
         for kind, target in _followed_targets(terms):
             target = target.rstrip(".")
+            if fetches >= _SPF_MAX_FETCHES or counted > _SPF_STOP_AFTER:
+                truncated = True
+                break
             if "%" in target:
                 problems.append(("warning",
                     f"{name}: {kind} target {target!r} uses macros, so it can't be "
@@ -158,6 +175,7 @@ def walk_spf(domain: str, record: str, txt_lookup: TxtLookup) -> dict:
                 problems.append(("critical",
                     f"{name}: includes nest more than {_SPF_MAX_DEPTH} deep; stopped."))
                 continue
+            fetches += 1
             try:
                 child = _spf_records(txt_lookup(target))
             except dns.exception.DNSException as exc:
@@ -176,7 +194,12 @@ def walk_spf(domain: str, record: str, txt_lookup: TxtLookup) -> dict:
         return total
 
     total = visit(domain, record, (domain,))
-    return {"total": total, "breakdown": breakdown, "problems": problems, "errors": errors}
+    if len(problems) > _SPF_MAX_PROBLEMS:
+        extra = len(problems) - _SPF_MAX_PROBLEMS
+        worst = max((st for st, _ in problems), key=lambda st: _ORDER[st])
+        problems = problems[:_SPF_MAX_PROBLEMS] + [(worst, f"...and {extra} more problems.")]
+    return {"total": total, "breakdown": breakdown, "problems": problems,
+            "errors": errors[:_SPF_MAX_PROBLEMS], "truncated": truncated}
 
 
 def analyse_spf(
@@ -213,6 +236,9 @@ def analyse_spf(
         total = tree["total"]
         out["dns_lookups_total"] = total
         out["lookup_breakdown"] = tree["breakdown"]
+        if tree["truncated"]:
+            # We stopped early, so the real total is at least this.
+            out["dns_lookups_total_is_minimum"] = True
         for status, text in tree["problems"]:
             _bump(out, status)
             out["findings"].append(text)
@@ -225,8 +251,8 @@ def analyse_spf(
         if total > SPF_LOOKUP_LIMIT:
             out["status"] = "critical"
             out["findings"].append(
-                f"{total} DNS lookups across the SPF tree; the limit is "
-                f"{SPF_LOOKUP_LIMIT}, so receivers return permerror."
+                f"{'At least ' if tree['truncated'] else ''}{total} DNS lookups across "
+                f"the SPF tree; the limit is {SPF_LOOKUP_LIMIT}, so receivers return permerror."
             )
         elif total >= SPF_LOOKUP_WARN:
             _bump(out, "warning")

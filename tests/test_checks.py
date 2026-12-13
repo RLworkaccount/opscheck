@@ -304,3 +304,42 @@ def test_make_resolver_uses_override(monkeypatch):
     r = make_resolver(3.0)
     assert r.nameservers == ["192.0.2.53"]
     assert r.lifetime == 3.0
+
+
+def test_spf_walk_is_bounded_against_hostile_trees():
+    # Every record includes five more, forever. Unbounded, that's millions of lookups.
+    calls = 0
+
+    def lookup(name):
+        nonlocal calls
+        calls += 1
+        return ["v=spf1 " + " ".join(f"include:{i}.{name}" for i in range(5)) + " -all"]
+
+    r = analyse_spf(lookup("evil.example"), domain="evil.example", txt_lookup=lookup)
+    assert calls <= 31  # the first record plus the walker's budget
+    assert r["status"] == "critical"
+    assert r["dns_lookups_total_is_minimum"] is True
+    assert any(f.startswith("At least") for f in r["findings"])
+
+
+def test_spf_findings_are_capped():
+    # 15 includes of domains with no SPF record: 15 problems, capped at 10 + a summary.
+    record = "v=spf1 " + " ".join(f"include:gone{i}.example.net" for i in range(15)) + " -all"
+    r = analyse_spf([record], domain="example.com", txt_lookup=fake_dns({}))
+    assert sum("no SPF record" in f for f in r["findings"]) == 10
+    assert any("5 more problems" in f for f in r["findings"])
+    assert r["status"] == "critical"
+
+
+def test_spf_huge_record_stops_immediately():
+    record = "v=spf1 " + " ".join(f"include:i{i}.example.net" for i in range(500)) + " -all"
+    calls = 0
+
+    def lookup(name):
+        nonlocal calls
+        calls += 1
+        return []
+
+    r = analyse_spf([record], domain="example.com", txt_lookup=lookup)
+    assert calls == 0
+    assert r["status"] == "critical"
