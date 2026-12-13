@@ -42,15 +42,17 @@ class _BudgetedReader:
         self._owner = owner
 
     def readline(self, size: int = -1) -> bytes:
-        # When the watchdog shuts the socket, Linux returns an empty read and
-        # Windows raises; either way, say it was the deadline.
+        # When the watchdog shuts the socket, Windows raises, and Linux returns
+        # whatever arrived before the cut: nothing, or a partial line such as
+        # "222" that smtplib would happily parse as a reply code. So after the
+        # deadline, nothing we read counts.
         try:
             line = self._raw.readline(size)
         except OSError:
             if self._owner.timed_out:
                 raise OSError(self._deadline_msg()) from None
             raise
-        if not line and self._owner.timed_out:
+        if self._owner.timed_out:
             raise OSError(self._deadline_msg())
         self._owner.bytes_read += len(line)
         if self._owner.bytes_read > MAX_REPLY_BYTES:
