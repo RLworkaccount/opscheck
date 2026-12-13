@@ -15,6 +15,7 @@ import ssl
 import time
 from dataclasses import dataclass, field
 
+from opscheck.checks._netguard import BlockedTarget, resolve_target
 from opscheck.checks._smtpio import BoundedSMTP, BoundedSMTP_SSL
 from opscheck.checks.certs import _verify
 
@@ -203,7 +204,7 @@ def _unverified_context() -> ssl.SSLContext:
     return ctx
 
 
-def _converse(s: SmtpSession, timeout: float) -> None:
+def _converse(s: SmtpSession, addresses: list[str], timeout: float) -> None:
     """Greeting, EHLO, STARTTLS, EHLO, QUIT. Fills in s as it goes."""
     ctx = _unverified_context()
     start = time.monotonic()
@@ -214,10 +215,12 @@ def _converse(s: SmtpSession, timeout: float) -> None:
         # floods its replies can't hold the check open (see _smtpio).
         deadline = 3 * timeout
         if s.implicit_tls:
-            smtp: smtplib.SMTP = BoundedSMTP_SSL(s.host, s.port, timeout=timeout,
-                                                 deadline=deadline, context=ctx)
+            smtp: smtplib.SMTP = BoundedSMTP_SSL(s.host, s.port, addresses=addresses,
+                                                 timeout=timeout, deadline=deadline,
+                                                 context=ctx)
         else:
-            smtp = BoundedSMTP(s.host, s.port, timeout=timeout, deadline=deadline)
+            smtp = BoundedSMTP(s.host, s.port, addresses=addresses, timeout=timeout,
+                               deadline=deadline)
     except smtplib.SMTPConnectError as exc:
         # Connected, but the greeting wasn't 220.
         s.banner_ms = round((time.monotonic() - start) * 1000)
@@ -267,12 +270,17 @@ def probe_smtp(
     implicit = port in IMPLICIT_TLS_PORTS if implicit_tls is None else implicit_tls
     s = SmtpSession(host=host, port=port, implicit_tls=implicit)
     try:
-        _converse(s, timeout)
+        addresses = resolve_target(host, port)
+    except BlockedTarget as exc:
+        s.error = str(exc)
+        return s
+    try:
+        _converse(s, addresses, timeout)
     except (smtplib.SMTPException, ssl.SSLError, OSError) as exc:
         s.error = f"{type(exc).__name__}: {exc}"
 
     if s.tls_version:
-        verr = _verify(host, port, not implicit, timeout)
+        verr = _verify(host, addresses, port, not implicit, timeout)
         if verr:
             verr = _clean(verr, MAX_EHLO_LINE_CHARS)
         s.cert_verified = verr is None

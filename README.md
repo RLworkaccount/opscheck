@@ -24,6 +24,15 @@ SMTP conversation that stops before any mail is sent, and nothing else. Each too
 Inputs are validated (hostname format, port range, bulk limits) before anything
 touches the network.
 
+It also only talks to **public internet addresses** by default. A name that
+resolves to a loopback, private, link-local, carrier-grade NAT or cloud
+metadata address (including IPv4 wrapped inside IPv6) is refused, so an agent
+can't be used to probe the network opscheck runs on. The connection goes to the
+address that was checked, not the name, so DNS rebinding can't swap in an
+internal address afterwards. Anything the remote side sends back is treated as
+untrusted: SMTP conversations have a hard deadline and a size cap, server text
+is cleaned before it reaches the model, and the SPF walk is bounded.
+
 The aim is to have the agent do the tedious checking while a human still makes
 and carries out any changes.
 
@@ -79,12 +88,13 @@ Add this to `%APPDATA%\Claude\claude_desktop_config.json` (see
 
 | Environment variable | What it does |
 |---|---|
+| `OPSCHECK_ALLOW_NETWORKS` | Comma-separated networks opscheck may connect to even though they aren't public, e.g. `192.168.1.0/24,10.0.0.0/8` for your own lab. Everything non-public is refused without this. |
 | `OPSCHECK_NAMESERVERS` | Comma-separated DNS server IPs for the mail DNS checks, instead of the system's. Useful behind a VPN or split DNS, where some system resolvers don't answer direct queries and every check times out. |
 
-In Claude Desktop, set it with an `env` block next to `args`:
+In Claude Desktop, set them with an `env` block next to `args`:
 
 ```json
-"env": { "OPSCHECK_NAMESERVERS": "1.1.1.1,9.9.9.9" }
+"env": { "OPSCHECK_NAMESERVERS": "1.1.1.1,9.9.9.9", "OPSCHECK_ALLOW_NETWORKS": "192.168.1.0/24" }
 ```
 
 ## Project layout
@@ -95,6 +105,8 @@ src/opscheck/
   checks/certs.py    TLS / STARTTLS certificate checks
   checks/maildns.py  MX / SPF / DKIM / DMARC lookups + pure analysers
   checks/smtp.py     SMTP banner / EHLO / STARTTLS probe + pure analyser
+  checks/_netguard.py  Which addresses may be contacted (the SSRF guard)
+  checks/_smtpio.py    SMTP client with a hard deadline, size cap and address pinning
 tests/
   conftest.py        A fake SMTP server (with a throwaway self-signed cert)
   test_*.py          Tests for analysers, validation and the SMTP probe (no network needed)

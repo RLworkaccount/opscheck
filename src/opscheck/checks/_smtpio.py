@@ -10,6 +10,9 @@ through these classes, which add:
   socket down when it expires, which unblocks any read in progress;
 - a cap on the total bytes the server may send us.
 
+They only connect to addresses vetted by _netguard.resolve_target(): the
+caller must pass them, so no code path can skip the check by accident.
+
 They also keep the greeting banner (smtplib throws it away) and send a
 neutral EHLO name by default.
 """
@@ -64,8 +67,11 @@ class _BudgetedReader:
 class _Bounded:
     banner: bytes = b""
 
-    def __init__(self, *args, deadline: float = 30.0, **kwargs):
+    def __init__(self, *args, addresses: list[str], deadline: float = 30.0, **kwargs):
+        if not addresses:
+            raise ValueError("BoundedSMTP needs the vetted addresses to connect to")
         kwargs.setdefault("local_hostname", SMTP_EHLO_NAME)
+        self._addresses = addresses
         self.deadline = deadline
         self.bytes_read = 0
         self.timed_out = False
@@ -84,6 +90,19 @@ class _Bounded:
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
+
+    def _get_socket(self, host, port, timeout):
+        # Connect to the vetted addresses, never to the name: resolving it
+        # again could give a different answer (DNS rebinding). smtplib still
+        # uses the name for TLS (SNI and certificate checks).
+        last: OSError | None = None
+        for addr in self._addresses:
+            try:
+                return super()._get_socket(addr, port, timeout)
+            except OSError as exc:
+                last = exc
+        assert last is not None
+        raise last
 
     def connect(self, host="localhost", port=0, source_address=None):
         code, msg = super().connect(host, port, source_address)

@@ -145,7 +145,7 @@ def test_live_bad_greeting(fake_smtp):
     assert r["status"] == "critical"
 
 
-def test_live_connection_refused():
+def test_live_connection_refused(allow_loopback):
     import socket
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

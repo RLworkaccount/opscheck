@@ -128,7 +128,13 @@ def _make_handler(cfg: FakeSMTPConfig, ctx: ssl.SSLContext):
 
 
 @pytest.fixture
-def fake_smtp(self_signed_cert):
+def allow_loopback(monkeypatch):
+    """opscheck refuses non-public addresses by default; the fake server is on 127.0.0.1."""
+    monkeypatch.setenv("OPSCHECK_ALLOW_NETWORKS", "127.0.0.0/8")
+
+
+@pytest.fixture
+def fake_smtp(self_signed_cert, allow_loopback):
     """Call with config overrides; returns (port, config). Servers stop after the test."""
     servers = []
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
