@@ -11,6 +11,7 @@ import datetime as dt
 import socketserver
 import ssl
 import threading
+import time
 from dataclasses import dataclass, field
 
 import pytest
@@ -54,6 +55,10 @@ class FakeSMTPConfig:
     implicit_tls: bool = False     # TLS from the first byte, like port 465
     auth_before_tls: str = ""      # e.g. "PLAIN LOGIN"
     auth_after_tls: str = "PLAIN LOGIN"
+    banner_text: str = "fake.test ESMTP"
+    # Hostile behaviour: "flood" sends endless 220- continuation lines,
+    # "drip" sends the greeting one byte at a time, forever.
+    hostile: str = ""
     commands: list[str] = field(default_factory=list)
     ehlo_names: list[str] = field(default_factory=list)
 
@@ -76,7 +81,14 @@ def _make_handler(cfg: FakeSMTPConfig, ctx: ssl.SSLContext):
             def send(text: str) -> None:
                 conn.sendall(text.encode())
 
-            send(f"{cfg.greeting} fake.test ESMTP\r\n")
+            if cfg.hostile == "flood":
+                while True:
+                    send("220-" + "x" * 1000 + "\r\n")
+            if cfg.hostile == "drip":
+                while True:
+                    send("2")
+                    time.sleep(0.2)
+            send(f"{cfg.greeting} {cfg.banner_text}\r\n")
             if cfg.greeting != 220:
                 return
             while True:

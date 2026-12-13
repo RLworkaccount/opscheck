@@ -16,14 +16,12 @@ from datetime import UTC, datetime
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID, NameOID
 
+from opscheck.checks._smtpio import BoundedSMTP
+
 # Ports where we expect to negotiate TLS via SMTP STARTTLS rather than
 # implicit TLS. 465 is SMTPS (implicit TLS) so it is deliberately absent.
 SMTP_STARTTLS_PORTS = {25, 587}
 
-# Name we give in EHLO. Without one, smtplib sends this machine's own
-# hostname to every server we check. ".invalid" is reserved (RFC 2606), so
-# it can't belong to anyone and is clearly a diagnostic client.
-SMTP_EHLO_NAME = "opscheck.invalid"
 
 
 @dataclass
@@ -107,7 +105,7 @@ def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[byt
     ctx.verify_mode = ssl.CERT_NONE
 
     if starttls:
-        with smtplib.SMTP(host, port, local_hostname=SMTP_EHLO_NAME, timeout=timeout) as smtp:
+        with BoundedSMTP(host, port, timeout=timeout, deadline=3 * timeout) as smtp:
             smtp.ehlo()
             if not smtp.has_extn("starttls"):
                 raise RuntimeError("server does not advertise STARTTLS")
@@ -127,7 +125,7 @@ def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
     ctx = ssl.create_default_context()
     try:
         if starttls:
-            with smtplib.SMTP(host, port, local_hostname=SMTP_EHLO_NAME, timeout=timeout) as smtp:
+            with BoundedSMTP(host, port, timeout=timeout, deadline=3 * timeout) as smtp:
                 smtp.ehlo()
                 smtp.starttls(context=ctx)
         else:
@@ -140,6 +138,10 @@ def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
         return exc.verify_message or str(exc)
     except ssl.SSLError as exc:
         return str(exc)
+    except (OSError, smtplib.SMTPException) as exc:
+        # The first connection worked but this one didn't; say so rather than
+        # letting the whole check fail.
+        return f"could not complete a verified handshake: {type(exc).__name__}: {exc}"
     return None
 
 

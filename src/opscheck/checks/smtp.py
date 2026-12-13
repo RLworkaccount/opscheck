@@ -15,7 +15,8 @@ import ssl
 import time
 from dataclasses import dataclass, field
 
-from opscheck.checks.certs import SMTP_EHLO_NAME, _verify
+from opscheck.checks._smtpio import BoundedSMTP, BoundedSMTP_SSL
+from opscheck.checks.certs import _verify
 
 IMPLICIT_TLS_PORTS = {465}
 SUBMISSION_PORTS = {465, 587}
@@ -165,23 +166,25 @@ def analyse_smtp(s: SmtpSession) -> dict:
     return out
 
 
-class _KeepsBanner:
-    """smtplib discards the greeting text when connecting; keep it."""
-
-    banner: bytes = b""
-
-    def connect(self, host="localhost", port=0, source_address=None):
-        code, msg = super().connect(host, port, source_address)
-        self.banner = msg
-        return code, msg
+# Everything the server says ends up in an AI model's context, so treat it as
+# untrusted: strip control characters (terminal escapes, hidden text) and cap
+# the length, so a hostile server can't flood the output or hide instructions.
+MAX_BANNER_CHARS = 200
+MAX_EHLO_LINES = 40
+MAX_EHLO_LINE_CHARS = 200
 
 
-class _SMTP(_KeepsBanner, smtplib.SMTP):
-    pass
+def _clean(text: str, limit: int) -> str:
+    text = "".join(c if c.isprintable() else "?" for c in text.replace("\n", " "))
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-class _SMTP_SSL(_KeepsBanner, smtplib.SMTP_SSL):
-    pass
+def _clean_lines(msg: bytes) -> list[str]:
+    lines = msg.decode("utf-8", "replace").splitlines()
+    cleaned = [_clean(line, MAX_EHLO_LINE_CHARS) for line in lines[:MAX_EHLO_LINES]]
+    if len(lines) > MAX_EHLO_LINES:
+        cleaned.append(f"(… {len(lines) - MAX_EHLO_LINES} more lines not shown)")
+    return cleaned
 
 
 def _close(smtp: smtplib.SMTP) -> None:
@@ -207,20 +210,23 @@ def _converse(s: SmtpSession, timeout: float) -> None:
     try:
         # Pass the host to the constructor rather than calling connect() later:
         # smtplib only records it (for TLS SNI) when given here.
+        # The whole conversation gets a hard deadline, so a server that drips or
+        # floods its replies can't hold the check open (see _smtpio).
+        deadline = 3 * timeout
         if s.implicit_tls:
-            smtp: smtplib.SMTP = _SMTP_SSL(s.host, s.port, local_hostname=SMTP_EHLO_NAME,
-                                           timeout=timeout, context=ctx)
+            smtp: smtplib.SMTP = BoundedSMTP_SSL(s.host, s.port, timeout=timeout,
+                                                 deadline=deadline, context=ctx)
         else:
-            smtp = _SMTP(s.host, s.port, local_hostname=SMTP_EHLO_NAME, timeout=timeout)
+            smtp = BoundedSMTP(s.host, s.port, timeout=timeout, deadline=deadline)
     except smtplib.SMTPConnectError as exc:
         # Connected, but the greeting wasn't 220.
         s.banner_ms = round((time.monotonic() - start) * 1000)
         s.banner_code = exc.smtp_code
-        s.banner = exc.smtp_error.decode("utf-8", "replace")
+        s.banner = _clean(exc.smtp_error.decode("utf-8", "replace"), MAX_BANNER_CHARS)
         return
     s.banner_ms = round((time.monotonic() - start) * 1000)
     s.banner_code = 220
-    s.banner = smtp.banner.decode("utf-8", "replace")
+    s.banner = _clean(smtp.banner.decode("utf-8", "replace"), MAX_BANNER_CHARS)
 
     try:
         if s.implicit_tls:
@@ -229,7 +235,7 @@ def _converse(s: SmtpSession, timeout: float) -> None:
 
         code, msg = smtp.ehlo()
         s.ehlo_code = code
-        s.ehlo_lines = msg.decode("utf-8", "replace").splitlines()
+        s.ehlo_lines = _clean_lines(msg)
         if code != 250 or s.implicit_tls:
             return
 
@@ -245,7 +251,7 @@ def _converse(s: SmtpSession, timeout: float) -> None:
         s.cipher = smtp.sock.cipher()[0]
         code, msg = smtp.ehlo()
         if code == 250:
-            s.ehlo_after_tls_lines = msg.decode("utf-8", "replace").splitlines()
+            s.ehlo_after_tls_lines = _clean_lines(msg)
     finally:
         _close(smtp)
 
@@ -267,6 +273,8 @@ def probe_smtp(
 
     if s.tls_version:
         verr = _verify(host, port, not implicit, timeout)
+        if verr:
+            verr = _clean(verr, MAX_EHLO_LINE_CHARS)
         s.cert_verified = verr is None
         s.verification_error = verr
     return s

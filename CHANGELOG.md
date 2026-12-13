@@ -15,11 +15,18 @@
 - New `unknown` status, ranked between `ok` and `warning`.
 - SMTP checks (including STARTTLS certificate checks on 25/587) now say `EHLO opscheck.invalid` instead of sending this machine's hostname to every server checked.
 
+### Security
+
+- **SMTP conversations are bounded.** A hostile server could hold a check open indefinitely by sending endless continuation lines or dripping one byte at a time, because `smtplib` limits each read but not the conversation. Every SMTP connection (including the STARTTLS certificate check) now has a hard deadline, enforced by a watchdog that shuts the socket, and a 64 KB cap on replies.
+- **Server text is treated as untrusted.** Banners and EHLO lines end up in an AI model's context, so control characters are stripped and lengths are capped.
+- **The SPF walk is bounded.** The records followed are chosen by the domain's owner; a hostile tree could have triggered millions of DNS queries. The walk now stops after 20 counted lookups or 30 fetched records and reports the total as a minimum.
+- SMTP checks no longer send this machine's hostname in EHLO.
+
 ### Project
 
 - GitHub Actions CI: ruff, plus pytest on Python 3.11, 3.12, 3.13 and 3.14. Actions are pinned to commit SHAs.
 - Ruff rules pinned in `pyproject.toml`.
-- Tests: 21 → 71, including an end-to-end SMTP suite against a local fake server that fails if opscheck sends anything other than `EHLO`, `STARTTLS` or `QUIT`.
+- Tests: 21 → 77, including an end-to-end SMTP suite against a local fake server that fails if opscheck sends anything other than `EHLO`, `STARTTLS` or `QUIT`, plus hostile-server tests (flooding, dripping, injected control characters).
 
 ## 0.1.0 (16 November 2026)
 
