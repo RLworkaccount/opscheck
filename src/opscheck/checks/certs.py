@@ -20,6 +20,11 @@ from cryptography.x509.oid import ExtensionOID, NameOID
 # implicit TLS. 465 is SMTPS (implicit TLS) so it is deliberately absent.
 SMTP_STARTTLS_PORTS = {25, 587}
 
+# Name we give in EHLO. Without one, smtplib sends this machine's own
+# hostname to every server we check. ".invalid" is reserved (RFC 2606), so
+# it can't belong to anyone and is clearly a diagnostic client.
+SMTP_EHLO_NAME = "opscheck.invalid"
+
 
 @dataclass
 class CertResult:
@@ -102,7 +107,7 @@ def _grab_der(host: str, port: int, starttls: bool, timeout: float) -> tuple[byt
     ctx.verify_mode = ssl.CERT_NONE
 
     if starttls:
-        with smtplib.SMTP(host, port, timeout=timeout) as smtp:
+        with smtplib.SMTP(host, port, local_hostname=SMTP_EHLO_NAME, timeout=timeout) as smtp:
             smtp.ehlo()
             if not smtp.has_extn("starttls"):
                 raise RuntimeError("server does not advertise STARTTLS")
@@ -122,7 +127,7 @@ def _verify(host: str, port: int, starttls: bool, timeout: float) -> str | None:
     ctx = ssl.create_default_context()
     try:
         if starttls:
-            with smtplib.SMTP(host, port, timeout=timeout) as smtp:
+            with smtplib.SMTP(host, port, local_hostname=SMTP_EHLO_NAME, timeout=timeout) as smtp:
                 smtp.ehlo()
                 smtp.starttls(context=ctx)
         else:

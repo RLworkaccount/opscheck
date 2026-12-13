@@ -18,6 +18,7 @@ from mcp.types import ToolAnnotations
 
 from opscheck.checks.certs import check_certificate
 from opscheck.checks.maildns import check_mail_dns as _check_mail_dns
+from opscheck.checks.smtp import check_smtp as _check_smtp
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -114,6 +115,26 @@ def check_mail_dns(domain: str, dkim_selectors: list[str] | None = None) -> dict
     domain = _validate_host(domain)
     log.info("check_mail_dns %s", domain)
     return _check_mail_dns(domain, dkim_selectors)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def check_smtp(host: str, port: int = 25, implicit_tls: bool | None = None) -> dict:
+    """Check an SMTP server: greeting banner, EHLO extensions, STARTTLS and TLS.
+
+    Reports whether STARTTLS is offered, the negotiated TLS version and
+    cipher, whether the certificate verifies, the extensions offered before
+    and after TLS (AUTH mechanisms, SIZE, etc.), and how long the greeting
+    took. Flags missing STARTTLS, legacy TLS, password AUTH offered before
+    TLS, and untrusted certificates.
+    port: 25 (server-to-server), 587 (submission) or 465 (implicit TLS).
+    implicit_tls: defaults to True for 465 and False otherwise.
+    Read-only: the conversation is EHLO, STARTTLS, EHLO, QUIT. It never sends
+    MAIL FROM, so no message can be submitted or relayed.
+    """
+    host = _validate_host(host)
+    port = _validate_port(port)
+    log.info("check_smtp %s:%s", host, port)
+    return _check_smtp(host, port, implicit_tls=implicit_tls)
 
 
 def main() -> None:
